@@ -1,9 +1,6 @@
 # Errors
 
-Every failure starts with a code: `CODE: What happened. Next step: What to do.` The codes are the contract's, so one
-plugin's error means the same as another's.
-
-## The contract's codes
+Check `status` first. For `INPUT_INVALID`, verify the file header, sample rate, output folder and clip lengths. For `PLAN_INVALID`, inspect what changed before taking another preview. On `UNAVAILABLE`, check the private runtime and its permissions, then try a shorter file. A QA finding is returned as data.
 
 | Code | Meaning |
 |---|---|
@@ -29,16 +26,3 @@ plugin's error means the same as another's.
 | `HOST_UNTESTED` | OpenCode is outside the plugin's tested range |
 | `OPTIONS_INVALID` | the plugin's options do not match their schema |
 | `UNAVAILABLE` | the provider could not be reached |
-
-An OpenCode release other than 2.6.7 is not refused with `HOST_UNTESTED`: the plugin starts and `status` reports it as
-untested. Only a missing required host function refuses startup, naming it, and `allowUntestedHost` is accepted with no
-effect.
-
-## Example's own codes
-
-None. The plugin declares no code of its own, so every failure it answers is one of the contract's.
-
-## Where the next step is
-
-Every answer carries one next step, and so does `status`. It names the call, the alias or the option that fixes the
-failure, never a token, a query string or a person's data.

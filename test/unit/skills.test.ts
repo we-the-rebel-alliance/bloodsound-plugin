@@ -20,21 +20,19 @@ function fixture(files: Readonly<Record<string, string>>): string {
   return directory
 }
 
-test("the template's skill is checked, with its frontmatter name, folded description and body", () => {
+test("the plugin's skill is checked, with its frontmatter name, folded description and body", () => {
   const skills = readSkills()
-  assert.deepEqual(skills.map((skill) => skill.id), ["example"])
+  assert.deepEqual(skills.map((skill) => skill.id), ["bloodsound"])
   const skill = skills[0]
   assert.ok(skill !== undefined)
-  assert.equal(skill.name, "example")
-  assert.match(skill.description, /^Use when asked to read, probe, list channels, check status or send a message/)
-  assert.match(skill.description, /fake Example plugin on OpenCode 2\.6\.7; untested releases report untested status/)
-  assert.match(skill.description, /nothing leaves the machine/)
+  assert.equal(skill.name, "bloodsound")
+  assert.match(skill.description, /^Use Blood Sound/)
   assert.ok(skill.description.length <= 300, "the skill description is over 300 characters")
   assert.doesNotMatch(skill.description, /[\r\n]/, "the skill description is not one line")
-  assert.match(skill.content, /^# Example\n/)
+  assert.match(skill.content, /^# Blood Sound\n/)
   assert.equal(skill.content.includes("---"), false)
-  assert.equal(skill.path, join(root, "skills", "example", "SKILL.md"))
-  for (const method of ["status", "probe", "events_list", "list_channels", "plan_send", "send_message"]) {
+  assert.equal(skill.path, join(root, "skills", "bloodsound", "SKILL.md"))
+  for (const method of Object.keys(manifest.methods)) {
     const name = `tools.${manifest.plugin.name}.${method}`
     assert.ok(skill.content.includes(name), `the skill does not name ${name}`)
   }
@@ -125,11 +123,11 @@ test("registerSkills adds every checked skill and returns a disposer", async () 
   assert.equal(added.length, 1)
   const skill = added[0]
   assert.ok(skill !== undefined)
-  assert.equal(skill.id, "example")
-  assert.equal(skill.name, "example")
-  assert.match(skill.description ?? "", /^Use when asked to read, probe, list channels, check status or send a message/)
-  assert.equal(skill.path, join(root, "skills", "example", "SKILL.md"))
-  assert.match(skill.content, /^# Example\n/)
+  assert.equal(skill.id, "bloodsound")
+  assert.equal(skill.name, "bloodsound")
+  assert.match(skill.description ?? "", /^Use Blood Sound/)
+  assert.equal(skill.path, join(root, "skills", "bloodsound", "SKILL.md"))
+  assert.match(skill.content, /^# Blood Sound\n/)
   await registration.dispose()
   assert.equal(disposed, true)
 })

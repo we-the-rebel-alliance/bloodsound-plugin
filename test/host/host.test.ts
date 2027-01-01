@@ -1,31 +1,39 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { assertHost, missingHostApis } from "@we-the-rebel-alliance/plugin-contract/register"
+import { assertHost } from "@we-the-rebel-alliance/plugin-contract/register"
 import { manifest } from "../../src/manifest.ts"
 
 const context = (version: string, options: Readonly<Record<string, unknown>> = {}) => ({ app: { version }, options })
 
-test("the exact host starts", () => {
+test("the exact 2.6.7 host starts and reports its untested status", () => {
+  assert.deepEqual(manifest.plugin.host, { opencode: "2.6.7", tested: [] })
   const status = assertHost(context("2.6.7"), manifest)
-  assert.equal(status.version, "2.6.7")
-  assert.equal(status.tested, false)
-  assert.match(String(status.note), /not been recorded as tested/)
+  assert.deepEqual({ version: status.version, range: status.range, testedOn: status.testedOn, tested: status.tested }, {
+    version: "2.6.7",
+    range: "2.6.7",
+    testedOn: [],
+    tested: false,
+  })
+  assert.match(status.note ?? "", /OpenCode 2\.6\.7 is the supported target for bloodsound/)
 })
 
-test("another host starts, reports untested status and does not widen tested", () => {
-  for (const version of ["2.6.6", "2.6.4", "2.5.1", "2.5.0", "2.7.0", "3.0.0", "not a version"]) {
-    const status = assertHost(context(version), manifest)
-    assert.equal(status.version, version)
+test("an outside host starts and reports untested status, with no option override", () => {
+  for (const other of ["2.5.1", "2.6.4", "2.6.5", "2.6.6", "2.7.0", "2.5.0", "3.0.0", "not a version"]) {
+    const status = assertHost(context(other), manifest)
+    assert.equal(status.version, other)
+    assert.equal(status.range, "2.6.7")
+    assert.deepEqual(status.testedOn, [])
     assert.equal(status.tested, false)
-    assert.ok(status.testedOn.length === 0)
-    assert.match(String(status.note), new RegExp(`OpenCode ${version} is untested`))
-    assert.doesNotThrow(() => assertHost(context(version, { allowUntestedHost: true }), manifest))
+    assert.match(status.note ?? "", new RegExp(`OpenCode ${other} is untested with bloodsound`))
+    const overridden = assertHost(context(other, { allowUntestedHost: true }), manifest)
+    assert.deepEqual(overridden, status)
   }
 })
 
-test("a missing required host API is refused and named", () => {
-  const missing = { app: { version: "2.7.0" }, options: { allowUntestedHost: true }, agent: {} }
-  assert.deepEqual(missingHostApis(missing), ["ctx.agent.list", "ctx.agent.transform", "ctx.agent.get", "ctx.tool.transform", "ctx.session.get", "ctx.permission.assert", "ctx.permission.hook", "ctx.rpc.register"])
-  assert.throws(() => assertHost(missing, manifest), /^Error: UNAVAILABLE: example needs ctx\.agent\.list, .*ctx\.rpc\.register.*does not provide them\. Next step: /)
-  assert.throws(() => assertHost({ app: { version: "2.6.7" }, agent: {}, tool: {}, session: {}, permission: {}, rpc: {} }, manifest), /needs ctx\.agent\.list, ctx\.agent\.transform, ctx\.agent\.get, ctx\.tool\.transform, ctx\.session\.get, ctx\.permission\.assert, ctx\.permission\.hook, ctx\.rpc\.register/)
+test("a missing required API refuses, naming the missing API", () => {
+  const partial = { ...context("2.6.7"), agent: { list: async () => [] } }
+  assert.throws(
+    () => assertHost(partial, manifest),
+    (error: unknown) => error instanceof Error && /^UNAVAILABLE: bloodsound needs /.test(error.message) && error.message.includes("ctx.agent.transform"),
+  )
 })

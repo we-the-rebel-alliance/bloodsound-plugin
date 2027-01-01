@@ -1,430 +1,427 @@
-/**
- * The action end to end: preview, the person's confirmation, then commit, over `register` and `act` together.
- *
- * The consumer side is `@we-the-rebel-alliance/plugin-contract/act`; the plugin side is this repository's own
- * `register`, plan store, grant verifier and permission rules. The context here stands in for OpenCode's doors: it
- * records the tools and the RPC handlers, generates the agents' rules through the real transform, and answers an ask the
- * way the host does. The providers, handlers, manifest, grant wires and plan store are the real ones.
- *
- * This is the shape `act` requires: the preview answers `{ planId, method, output, reaches, changes, cost, trust }` and
- * writes nothing; the commit answers `{ output, trust }`, and `output` is checked against the action's declared schema.
- * A commit that answered the message's fields at the top level fails here with `SCHEMA_VIOLATION`.
- */
 import assert from "node:assert/strict"
 import { generateKeyPairSync } from "node:crypto"
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { existsSync } from "node:fs"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { effectFor, effectForMethod, evaluate, type AgentLike, type PermissionRule } from "@we-the-rebel-alliance/plugin-contract/access"
+import type { AgentLike, PermissionRule } from "@we-the-rebel-alliance/plugin-contract/access"
 import { act, type ActHost } from "@we-the-rebel-alliance/plugin-contract/act"
-import { accountsOf } from "@we-the-rebel-alliance/plugin-contract/accounts"
 import { signGrant } from "@we-the-rebel-alliance/plugin-contract/grant"
-import { register, type HandlerTable, type RegisterContext } from "@we-the-rebel-alliance/plugin-contract/register"
-import { handlersFor } from "../../src/handlers/index.ts"
-import { grantWiring } from "../../src/grants.ts"
 import { readInstalledManifest } from "@we-the-rebel-alliance/plugin-contract/manifest"
-import { manifest, maxBytes, packageName } from "../../src/manifest.ts"
-import { createProvider } from "../../src/provider/client.ts"
-import { trustedHost } from "../support/trusted-host.ts"
+import type { RegisterContext } from "@we-the-rebel-alliance/plugin-contract/register"
+import { grantWiring } from "../../src/grants.ts"
+import { manifest, packageName, version } from "../../src/manifest.ts"
 
-const ACCOUNT = "work"
+import { createHostRegistrar, createTempWorkspace, isolateTelemetry, runtimeFor, scenarios } from "../support/handlers.ts"
+
 const CONSUMER = "consumer:test"
 const NOW = 1_800_000_000
-
-/** The installed manifest, as an app reads it from disk: the action's declared output is what `act` checks. */
-const packageVersion = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { readonly version: string }).version
-const read = readInstalledManifest(fileURLToPath(new URL("../..", import.meta.url)), { version: packageVersion })
-assert.equal(read.ok, true, read.ok ? "" : read.problems.join("; "))
-if (!read.ok) throw new Error("fixtures")
+const read = readInstalledManifest(fileURLToPath(new URL("../..", import.meta.url)), { version })
+if (!read.ok) throw new Error(read.problems.join("; "))
 const installed = read.value
-const ALLOW: PermissionRule = { action: "*", resource: "*", effect: "allow" }
-const OPTIONS = { accounts: { [ACCOUNT]: {}, personal: {} }, access: "all" }
 
-/** The pieces of OpenCode's context this test drives, in this repository's own style: no copied contract code. */
-interface Doors {
-  readonly ctx: RegisterContext
-  readonly tools: Map<string, (input: unknown, call?: unknown) => Promise<unknown>>
-  readonly asks: Array<Readonly<Record<string, unknown>>>
-  readonly call: (sessionID: string, method: string, input: unknown, grant?: { readonly grant: string; readonly consumer: string }) => Promise<unknown>
-}
-
-/** A context whose doors record what `register` installs and answer a call the way the host does. */
-function doors(options: Readonly<Record<string, unknown>> = OPTIONS, sessionRules: readonly PermissionRule[] = [ALLOW]): Doors {
+function createDoors(access: "all" | "ask-changes" | "read-only" = "all") {
   const agents: { id: string; permissions: PermissionRule[] }[] = [{ id: "build", permissions: [] }]
-  const sessions = new Map<string, PermissionRule[]>([["ses_test", [...sessionRules]]])
-  const tools = new Map<string, (input: unknown, call?: unknown) => Promise<unknown>>()
-  const asks: Array<Readonly<Record<string, unknown>>> = []
-  let rpc: { methods: Record<string, { input: unknown; handler: (raw: unknown, call: unknown) => Promise<unknown> }> } | undefined
-  let namespace = ""
+  const storage = new Map<string, unknown>()
+  const asked: string[] = []
+  /** How the host answers each permission ask: `allow` by default, `deny` for the negative gating cases. */
+  let answers: "allow" | "deny" = "allow"
+  let rpcMethods: Record<string, (raw: unknown, call: unknown) => Promise<unknown>> = {}
 
   const context = {
-    options,
+    options: { access },
+    storage: {
+      async get(key: string) {
+        return storage.get(key)
+      },
+      async set(key: string, value: unknown) {
+        storage.set(key, value)
+      },
+    },
     agent: {
       async list() {
         return { data: agents as readonly AgentLike[] }
       },
       async get({ agentID }: { readonly agentID: string }) {
-        return { data: { permissions: agents.find((agent) => agent.id === agentID)?.permissions ?? [] } }
+        return { data: { permissions: agents.find((a) => a.id === agentID)?.permissions ?? [] } }
       },
-      async transform(callback: (editor: { list(): typeof agents; update(id: string, change: (agent: { permissions: PermissionRule[] }) => void): void }) => void) {
-        callback({
+      async transform(cb: (editor: { list(): typeof agents; update(id: string, fn: (a: { permissions: PermissionRule[] }) => void): void }) => void) {
+        cb({
           list: () => agents,
-          update(id, change) {
-            const agent = agents.find((held) => held.id === id)
-            if (agent !== undefined) change(agent)
+          update(id, fn) {
+            const found = agents.find((a) => a.id === id)
+            if (found !== undefined) fn(found)
           },
         })
         return { dispose: async () => undefined }
       },
     },
     tool: {
-      async transform(callback: (editor: {
-        namespace(value: { readonly name: string; readonly description: string }): void
-        add(tool: { readonly name: string; readonly execute: (input: unknown, call: unknown) => Promise<unknown> }): void
-        list(): readonly unknown[]
-      }) => void) {
-        const added: string[] = []
-        callback({
-          namespace(value) {
-            namespace = value.name.replaceAll(".", "_")
-          },
-          list: () => [],
-          add(tool) {
-            const id = namespace === "" ? tool.name : `${namespace}_${tool.name}`
-            tools.set(id, tool.execute)
-            added.push(id)
-          },
-        })
-        return {
-          async dispose() {
-            for (const id of added) tools.delete(id)
-          },
-        }
+      async transform(cb: (editor: { namespace(v: unknown): void; add(t: unknown): void; list(): readonly unknown[] }) => void) {
+        cb({ namespace: () => undefined, add: () => undefined, list: () => [] })
+        return { dispose: async () => undefined }
       },
     },
     session: {
-      async get({ sessionID }: { readonly sessionID: string }) {
-        return { agent: "build", permissions: sessions.get(sessionID) ?? [] }
+      async get() {
+        return { agent: "build", permissions: [{ action: "*", resource: "*", effect: "allow" as const }] }
       },
     },
     permission: {
+      async assert(input: { readonly action: string; readonly resources: readonly string[] }) {
+        // The host gate names the action and the resources the method declares.
+        asked.push(input.action)
+        if (answers === "deny") {
+          // The host reports a refusal the way OpenCode does: a code and a next step, which `register` maps to the
+          // contract's own PERMISSION_DENIED refusal.
+          throw Object.assign(new Error(`PERMISSION_DENIED: the person declined ${input.action}. Next step: ask the person again.`), {
+            data: { code: "PERMISSION_DENIED", next: "Ask the person to allow it again." },
+          })
+        }
+      },
       async hook() {
         return { dispose: async () => undefined }
       },
-      // Every ask is answered yes: the person confirmed, which is what `act` models.
-      async assert(request: Readonly<Record<string, unknown>>) {
-        asks.push(request)
-        return undefined
-      },
-      async list() {
-        return []
-      },
-      async reply() {
-        return undefined
-      },
     },
     rpc: {
-      async register(definition: unknown, handlers: unknown) {
-        const held = definition as { readonly methods: Record<string, unknown> }
-        const table = handlers as Record<string, (raw: unknown, call: unknown) => Promise<unknown>>
-        rpc = {
-          methods: Object.fromEntries(
-            Object.keys(held.methods).flatMap((method) => {
-              const handler = table[method]
-              return handler === undefined ? [] : [[method, { input: held.methods[method], handler }] as const]
-            }),
-          ),
-        }
-        return { events: [], dispose: async () => undefined }
+      async register(_def: unknown, methods: Record<string, (raw: unknown, call: unknown) => Promise<unknown>>) {
+        rpcMethods = methods
+        return { events: { emit: async () => undefined }, dispose: async () => undefined }
       },
     },
   } as unknown as RegisterContext
 
-  // The envelope is `{ sessionID, input }`, and a commit adds `{ grant, consumer }` beside them.
-  const call = async (sessionID: string, method: string, input: unknown, grant?: { readonly grant: string; readonly consumer: string }) => {
-    const entry = rpc?.methods[method]
-    if (entry === undefined) throw new Error(`no RPC method ${method}`)
-    // The door answers an answer, and refuses by throwing the error `rpc.error` builds; the host never returns it.
-    const answer = await entry.handler({ sessionID, input: input ?? {}, ...(grant === undefined ? {} : grant) }, {
-      signal: new AbortController().signal,
-      error(_type: "failed", message: string, data: { readonly code: string; readonly next: string }) {
-        return Object.assign(new Error(message), { data })
-      },
-    })
-    if (answer instanceof Error) throw answer
-    return answer
-  }
-  return { ctx: context, tools, asks, call }
-}
-
-/** The plugin's handlers over the fake provider, as `setup` builds them. */
-function handlers(): HandlerTable {
-  const plan = accountsOf(manifest, OPTIONS)
-  assert.equal(plan.ok, true)
-  if (!plan.ok) throw new Error("fixtures")
-  return handlersFor({
-    manifest,
-    version: packageVersion,
-    hostVersion: "2.6.7",
-    accounts: plan.value.accounts,
-    maxBytes,
-    provider: createProvider({ plugin: manifest.plugin.name, package: packageName }),
-    clock: () => Date.parse("2026-11-25T09:00:00.000Z"),
-    problems: [],
-    accountTelemetry: { record: () => undefined },
-  })
-}
-
-test("act previews, confirms and commits the action through the real register, and the commit answers { output, trust }", async () => {
-  const { privateKey, publicKey } = generateKeyPairSync("ed25519")
-  const published = { kid: "host_test", publicKey: publicKey.export({ type: "spki", format: "pem" }).toString() }
-  Object.defineProperty(globalThis, Symbol.for("metal.action-key"), { value: published, configurable: true, writable: true })
-  try {
-    const host = doors()
-    // The context here has no `storage`: the verifier reads one from the host, so this test hands it a durable ledger
-    // of its own, exactly as `setup` reads OpenCode's. An in-memory map is enough for one test process.
-    const spent = new Set<string>()
-    const wiring = grantWiring(
-      {
-        storage: {
-          async get(key: string) {
-            return spent.has(key) ? { spent: true } : undefined
-          },
-          async set(key: string) {
-            spent.add(key)
-          },
-        },
-      },
-      packageName,
-      globalThis,
-      { now: () => NOW },
+  const call = (sessionID: string, method: string, input: unknown, extra?: { readonly grant?: string; readonly consumer?: string }) => {
+    const fn = rpcMethods[method]
+    if (fn === undefined) throw new Error(`missing RPC method ${method}`)
+    return fn(
+      { sessionID, input, ...(extra ?? {}) },
+      { signal: new AbortController().signal, error: (type: string, message: string, data: unknown) => Object.assign(new Error(message), { type, data }) },
     )
-    assert.ok(wiring !== undefined, "the published key and the storage did not wire a verifier")
-    const trusted = trustedHost(CONSUMER)
-    const registration = await trusted.registration.register(host.ctx, manifest, handlers(), { grant: wiring })
+  }
+
+  return {
+    context,
+    agents,
+    asked,
+    call,
+    deny() {
+      answers = "deny"
+    },
+    allow() {
+      answers = "allow"
+    },
+  }
+}
+
+/** The host `act` talks to, over one `createDoors` result. */
+function actHostFor(doors: ReturnType<typeof createDoors>): ActHost {
+  let n = 0
+  return {
+    openSession: async () => ({ sessionID: `ses_${n++}`, close: async () => undefined }),
+    status: async () => ({ accounts: [] }),
+    call: async (req) => {
+      const answer = await doors.call(req.sessionID, req.method, req.input, {
+        consumer: req.consumer ?? CONSUMER,
+        ...(req.grant === undefined ? {} : { grant: req.grant }),
+      })
+      if (answer instanceof Error) throw answer
+      return answer
+    },
+  }
+}
+
+/** A grant key pair published on `globalThis` as a host publishes it. */
+function publishKey() {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519")
+  return {
+    privateKey,
+    keyScope: {
+      [Symbol.for("metal.action-key")]: { kid: "host_2026_12", publicKey: publicKey.export({ type: "spki", format: "pem" }).toString() },
+    } as Record<PropertyKey, unknown>,
+  }
+}
+
+test("all five bloodsound actions preview and commit end-to-end through register and act with Ed25519 grants", async () => {
+  const ws = createTempWorkspace()
+  const restoreTelemetry = isolateTelemetry()
+  const hostReg = createHostRegistrar()
+  try {
+    const { privateKey, keyScope } = publishKey()
+    const d = createDoors("all")
+    const { handlers } = runtimeFor(ws.workspace)
+    const wiring = grantWiring(d.context as never, packageName, keyScope, { now: () => NOW })
+    assert.ok(wiring !== undefined)
+    const reg = await hostReg.register(d.context, manifest, handlers, { grant: wiring, telemetry: { version } })
     try {
-      const value = installed
-      assert.ok(value.manifest.actions.length > 0)
+      const host = actHostFor(d)
 
-      let grants = 0
-      const actHost: ActHost = {
-        async openSession({ rules }: { readonly rules: readonly PermissionRule[] }) {
-          assert.ok(rules.length > 0)
-          return { sessionID: "ses_test", close: async () => undefined }
-        },
-        async status() {
-          // The status answer comes from the plugin's own method, as the RPC door returns it.
-          return host.call("ses_test", "status", {})
-        },
-        async call({ method, sessionID, input, grant, consumer }: { readonly method: string; readonly sessionID: string; readonly input: Readonly<Record<string, unknown>>; readonly grant?: string; readonly consumer?: string }) {
-          return host.call(sessionID, method, input, grant === undefined ? undefined : { grant, consumer: consumer ?? CONSUMER })
-        },
+      let jti = 0
+      for (const s of scenarios) {
+        const grant = { consumer: CONSUMER, action: s.id, account: "default", manifestHash: installed.hash }
+        const preview = await act(host, { installed, action: s.id, grant, consumer: CONSUMER, phase: "preview", input: s.input })
+        assert.equal(preview.ok, true, preview.ok ? "" : preview.failure.message)
+        if (!preview.ok || preview.phase !== "preview") return
+        assert.equal(preview.preview.method, s.commit)
+
+        jti += 1
+        const grantToken = signGrant({
+          key: privateKey,
+          kid: "host_2026_12",
+          audience: packageName,
+          account: "default",
+          consumer: CONSUMER,
+          capability: `bloodsound.${s.commit}`,
+          act: s.id,
+          input: { planId: preview.preview.planId },
+          manifest: installed.hash,
+          iat: NOW - 5,
+          exp: NOW + 55,
+          jti: `jti_${s.commit}_${jti}`,
+          cfm: true,
+        })
+        const commit = await act(host, {
+          installed,
+          action: s.id,
+          grant,
+          consumer: CONSUMER,
+          phase: "commit",
+          planId: preview.preview.planId,
+          grantToken,
+        })
+        assert.equal(commit.ok, true, commit.ok ? "" : commit.failure.message)
+        if (commit.ok && commit.phase === "commit") {
+          assert.equal(commit.result.trust, "untrusted")
+        }
       }
-      const actId = "example.messages.send"
-      const grant = { consumer: CONSUMER, action: actId, account: ACCOUNT, manifestHash: value.hash }
+    } finally {
+      await reg.dispose()
+    }
+  } finally {
+    hostReg.cleanup()
+    restoreTelemetry()
+    ws.cleanup()
+  }
+})
 
-      // 1. The preview, which writes nothing.
-      const preview = await act(actHost, { installed: value, action: actId, grant, consumer: CONSUMER, phase: "preview", input: { channel: "C1", text: "A message a person confirmed." } })
-      if (!preview.ok) throw new Error(`the preview was refused: ${preview.failure.message}`)
-      if (preview.phase !== "preview") throw new Error("act answered a commit for a preview")
-      assert.equal(preview.preview.method, "send_message")
-      assert.ok(preview.preview.planId.length > 0)
-      assert.equal(preview.preview.trust, "untrusted")
-      const planned = preview.preview.output as Record<string, unknown>
-      assert.equal(planned["channel"], "C1")
-      assert.equal(planned["text"], "A message a person confirmed.")
-      assert.equal(planned["message_id"], undefined, "a preview cannot answer the id a commit creates")
-      assert.ok(Array.isArray(preview.preview.changes) && preview.preview.changes.length > 0)
-      assert.ok(Array.isArray(preview.preview.reaches) && preview.preview.reaches.length > 0)
-
-      // 2. Nothing was written by the preview.
-      const before = (await host.call("ses_test", "events_list", { source: "messages", account: ACCOUNT, since: "2026-11-01T00:00:00.000Z" })) as {
-        readonly events: ReadonlyArray<{ readonly external_id: string }>
-      }
-      assert.equal(before.events.some((event) => event.external_id.includes("sent")), false, "the preview wrote a message")
-
-      // 3. The person confirms: the host signs a grant for the commit and exactly { planId }.
-      grants += 1
-      const grantToken = signGrant({
-        key: privateKey,
-        kid: "host_test",
-        audience: packageName,
+test("a commit without a grant token asks, a mis-signed grant is refused and a replayed grant is refused", async () => {
+  const ws = createTempWorkspace()
+  const restoreTelemetry = isolateTelemetry()
+  const hostReg = createHostRegistrar()
+  try {
+    const { privateKey, keyScope } = publishKey()
+    const d = createDoors("all")
+    const reg = await hostReg.register(d.context, manifest, runtimeFor(ws.workspace).handlers, {
+      grant: grantWiring(d.context as never, packageName, keyScope, { now: () => NOW }),
+      telemetry: { version },
+    })
+    try {
+      const host = actHostFor(d)
+      const grant = { consumer: CONSUMER, action: "bloodsound.sheet", account: "default", manifestHash: installed.hash }
+      const preview = await act(host, {
+        installed,
+        action: "bloodsound.sheet",
+        grant,
         consumer: CONSUMER,
-        capability: "example.send_message",
-        account: ACCOUNT,
-        scope: {},
-        act: actId,
-        input: { planId: preview.preview.planId },
-        manifest: value.hash,
-        iat: NOW,
-        exp: NOW + 60,
-        jti: `example_send_${grants}`,
+        phase: "preview",
+        input: { file: "sample.wav", output: "s.png" },
+      })
+      assert.equal(preview.ok, true)
+      if (!preview.ok || preview.phase !== "preview") return
+
+      // No token at all on stock OpenCode: the commit runs through the fenced session permission gate.
+      const without = await act(host, {
+        installed,
+        action: "bloodsound.sheet",
+        grant,
+        consumer: CONSUMER,
+        phase: "commit",
+        planId: preview.preview.planId,
+      })
+      assert.equal(without.ok, true, without.ok ? "" : without.failure.message)
+      assert.ok(d.asked.includes("bloodsound.sheet"), "the commit asked the person in its fenced session")
+
+      // A fresh preview, then a token signed for another capability: the commit must not run.
+      const again = await act(host, {
+        installed,
+        action: "bloodsound.sheet",
+        grant,
+        consumer: CONSUMER,
+        phase: "preview",
+        input: { file: "sample.wav", output: "s2.png" },
+      })
+      assert.equal(again.ok, true)
+      if (!again.ok || again.phase !== "preview") return
+      const wrong = signGrant({
+        key: privateKey,
+        kid: "host_2026_12",
+        audience: packageName,
+        account: "default",
+        consumer: CONSUMER,
+        capability: "bloodsound.sfx",
+        act: "bloodsound.sheet",
+        input: { planId: again.preview.planId },
+        manifest: installed.hash,
+        iat: NOW - 5,
+        exp: NOW + 55,
+        jti: "jti_wrong_capability",
         cfm: true,
       })
-      const committed = await act(actHost, { installed: value, action: actId, grant, consumer: CONSUMER, phase: "commit", planId: preview.preview.planId, grantToken })
-      if (!committed.ok) throw new Error(`the commit was refused: ${committed.failure.message}`)
-      if (committed.phase !== "commit") throw new Error("act answered a preview for a commit")
-      assert.equal(committed.result.trust, "untrusted")
-      // The shape `act` checks: the action's output, and trust. The id a commit creates is inside `output`.
-      const output = committed.result.output as Record<string, unknown>
-      assert.equal(output["account"], ACCOUNT)
-      assert.equal(output["channel"], "C1")
-      assert.equal(output["text"], "A message a person confirmed.")
-      assert.match(String(output["message_id"]), /\S/)
-      assert.equal(output["trust"], "untrusted")
-
-      // 4. The commit wrote exactly that message, and the next page reads it.
-      const after = (await host.call("ses_test", "events_list", { source: "messages", account: ACCOUNT, since: "2026-11-01T00:00:00.000Z" })) as {
-        readonly events: ReadonlyArray<{ readonly external_id: string; readonly text?: string }>
+      // A token for another capability reaches the plugin and is refused there: an invalid grant, no write.
+      const misSigned = (await d.call("ses_missigned", "sheet", { planId: again.preview.planId }, { grant: wrong, consumer: CONSUMER })) as {
+        type?: string
+        data?: { code?: string }
       }
-      const written = after.events.filter((event) => event.external_id === output["message_id"])
-      assert.equal(written.length, 1, "the commit's message is not in the feed")
-      assert.equal(written[0]?.text, "A message a person confirmed.")
+      assert.equal(misSigned.type, "failed")
+      assert.equal(misSigned.data?.code, "GRANT_INVALID")
+      assert.equal(existsSync(`${ws.dir}/s2.png`), false)
 
-      // 5. A plan commits once: the same plan and grant again is refused, never run twice.
-      const again = await act(actHost, { installed: value, action: actId, grant, consumer: CONSUMER, phase: "commit", planId: preview.preview.planId, grantToken })
-      assert.equal(again.ok, false)
-      if (!again.ok) assert.match(JSON.stringify(again.failure), /PLAN_USED|GRANT_INVALID/)
+      // The same token twice: the second use is refused as replayed.
+      const token = signGrant({
+        key: privateKey,
+        kid: "host_2026_12",
+        audience: packageName,
+        account: "default",
+        consumer: CONSUMER,
+        capability: "bloodsound.sheet",
+        act: "bloodsound.sheet",
+        input: { planId: again.preview.planId },
+        manifest: installed.hash,
+        iat: NOW - 5,
+        exp: NOW + 55,
+        jti: "jti_replayed_export",
+        cfm: true,
+      })
+      const first = await act(host, {
+        installed,
+        action: "bloodsound.sheet",
+        grant,
+        consumer: CONSUMER,
+        phase: "commit",
+        planId: again.preview.planId,
+        grantToken: token,
+      })
+      assert.equal(first.ok, true)
+      // A fresh plan, and the token already spent once: the second use cannot run.
+      const third = await act(host, {
+        installed,
+        action: "bloodsound.sheet",
+        grant,
+        consumer: CONSUMER,
+        phase: "preview",
+        input: { file: "sample.wav", output: "s3.png" },
+      })
+      assert.equal(third.ok, true)
+      if (!third.ok || third.phase !== "preview") return
+      const replay = signGrant({
+        key: privateKey,
+        kid: "host_2026_12",
+        audience: packageName,
+        account: "default",
+        consumer: CONSUMER,
+        capability: "bloodsound.sheet",
+        act: "bloodsound.sheet",
+        input: { planId: third.preview.planId },
+        manifest: installed.hash,
+        iat: NOW - 5,
+        exp: NOW + 55,
+        jti: "jti_replayed_export",
+        cfm: true,
+      })
+      // The same `jti` again is a replay, and the plugin answers the contract's grant failure.
+      const second = (await d.call("ses_replay", "sheet", { planId: third.preview.planId }, { grant: replay, consumer: CONSUMER })) as {
+        type?: string
+        data?: { code?: string }
+      }
+      assert.equal(second.type, "failed")
+      assert.equal(second.data?.code, "GRANT_INVALID")
+      // Nothing was written for the replayed commit.
+      assert.equal(existsSync(`${ws.dir}/s3.png`), false)
     } finally {
-      await registration.dispose()
-      trusted.close()
+      await reg.dispose()
     }
   } finally {
-    delete (globalThis as Record<PropertyKey, unknown>)[Symbol.for("metal.action-key")]
+    hostReg.cleanup()
+    restoreTelemetry()
+    ws.cleanup()
   }
 })
 
-test("the access policy is allow-by-default, asks under ask-changes, denies under read-only, and deny always applies", () => {
-  assert.equal(effectForMethod(manifest, "send_message", "all"), "allow")
-  assert.equal(effectForMethod(manifest, "send_message", "ask-changes"), "ask")
-  assert.equal(effectForMethod(manifest, "send_message", "read-only"), "deny")
-  assert.equal(effectFor({ class: "send", effect: "deny" }, "all"), "deny")
-  assert.equal(effectFor({ class: "send", effect: "deny" }, "ask-changes"), "deny")
-  assert.equal(effectFor({ class: "send", effect: "deny" }, "read-only"), "deny")
-  assert.equal(evaluate([ALLOW, { action: "example.send_message", resource: "*", effect: "ask" }], "example.send_message", "*"), "ask")
-  assert.equal(evaluate([ALLOW, { action: "example.send_message", resource: "*", effect: "deny" }], "example.send_message", "*"), "deny")
-})
-
-test("access all allows a commit without a forced prompt", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "plugin-access-all-"))
-  const { ctx, asks, call } = doors()
-  const registration = await register(ctx, manifest, handlers(), { execution: { path: join(directory, "execution.sqlite") } })
+test("under ask-changes every write asks, and a denied ask refuses the call", async () => {
+  const ws = createTempWorkspace()
+  const restoreTelemetry = isolateTelemetry()
+  const hostReg = createHostRegistrar()
   try {
-    const planned = (await call("ses_test", "plan_send", { channel: "C1", text: "An allow-by-default commit.", account: "work" })) as { readonly planId?: string }
-    assert.equal(typeof planned.planId, "string")
-    const committed = (await call("ses_test", "send_message", { planId: planned.planId })) as { readonly output?: { readonly text?: string } }
-    assert.equal(committed.output?.text, "An allow-by-default commit.")
-    const asked = asks.filter((entry) => entry.action === "example.send_message")
-    assert.equal(asked.some((entry) => (entry.metadata as { readonly required?: unknown } | undefined)?.required === true), false, "access all forced a prompt")
-    for (const entry of asked) assert.equal(entry.save, undefined)
-  } finally {
-    await registration.dispose()
-    rmSync(directory, { recursive: true, force: true })
-  }
-})
+    const d = createDoors("ask-changes")
+    const reg = await hostReg.register(d.context, manifest, runtimeFor(ws.workspace).handlers, { telemetry: { version } })
+    try {
+      const rules = d.agents[0]?.permissions ?? []
+      // The generated rules are what gate a tool call: every write asks, every read runs.
+      for (const method of ["sfx", "render", "mix", "clean", "sheet"]) {
+        assert.ok(rules.some((rule) => rule.action === `bloodsound.${method}` && rule.effect === "ask"), `${method} must ask under ask-changes`)
+      }
+      assert.ok(rules.some((rule) => rule.action === "bloodsound.sfx" && rule.effect === "ask"))
+      assert.ok(rules.some((rule) => rule.action === "bloodsound.catalog" && rule.effect === "allow"))
+      assert.ok(rules.some((rule) => rule.action === "bloodsound.inspect" && rule.effect === "allow"))
 
-test("access read-only refuses a mutating method", async () => {
-  const { ctx, call } = doors({ ...OPTIONS, access: "read-only" })
-  const trusted = trustedHost(CONSUMER)
-  const registration = await trusted.registration.register(ctx, manifest, handlers())
-  try {
-    const planned = (await call("ses_test", "plan_send", { channel: "C1", text: "A read-only refusal.", account: "work" })) as { readonly planId?: string }
-    assert.equal(typeof planned.planId, "string")
-    await assert.rejects(
-      () => call("ses_test", "send_message", { planId: planned.planId }),
-      (error: unknown) => (error as { readonly data?: { readonly code?: string } }).data?.code === "PERMISSION_DENIED",
-    )
-  } finally {
-    await registration.dispose()
-    trusted.close()
-  }
-})
+      // With the ask answered, the preview runs and names the write it would make.
+      const preview = (await d.call("ses_ask", "plan_sheet", { file: "sample.wav", output: "s.png" })) as {
+        output: { operation: string }
+        planId: string
+      }
+      assert.equal(preview.output.operation, "sheet")
+      // The read preview is gated as a read, and the write it previews is announced as asking.
+      assert.ok(d.asked.includes("bloodsound.plan_sheet"), `asked: ${d.asked.join(", ")}`)
+      assert.ok(d.asked.includes("bloodsound.sheet") === false, "a preview must not ask for the write it previews")
 
-test("an explicit session deny rule applies under access all", async () => {
-  const { ctx, call } = doors(OPTIONS, [ALLOW, { action: "example.send_message", resource: "*", effect: "deny" }])
-  const trusted = trustedHost(CONSUMER)
-  const registration = await trusted.registration.register(ctx, manifest, handlers())
-  try {
-    const planned = (await call("ses_test", "plan_send", { channel: "C1", text: "A denied commit.", account: "work" })) as { readonly planId?: string }
-    assert.equal(typeof planned.planId, "string")
-    await assert.rejects(
-      () => call("ses_test", "send_message", { planId: planned.planId }),
-      (error: unknown) => (error as { readonly data?: { readonly code?: string } }).data?.code === "PERMISSION_DENIED",
-    )
-  } finally {
-    await registration.dispose()
-    trusted.close()
-  }
-})
-
-test("an ask-changes RPC question carries required metadata and no save", async () => {
-  const { ctx, asks, call } = doors({ ...OPTIONS, access: "ask-changes" })
-  const trusted = trustedHost(CONSUMER)
-  const registration = await trusted.registration.register(ctx, manifest, handlers())
-  try {
-    const planned = (await call("ses_test", "plan_send", { channel: "C1", text: "A forced question.", account: "work" })) as { readonly planId?: string }
-    assert.equal(typeof planned.planId, "string")
-    const committed = (await call("ses_test", "send_message", { planId: planned.planId })) as { readonly output?: { readonly text?: string } }
-    assert.equal(committed.output?.text, "A forced question.")
-    const forced = asks.filter((entry) => entry.action === "example.send_message")
-    assert.equal(forced.length, 1)
-    const ask = forced[0]
-    assert.ok(ask !== undefined)
-    assert.equal(ask.action, "example.send_message")
-    assert.equal(ask.save, undefined)
-    assert.equal((ask.metadata as { readonly required?: unknown }).required, true)
-    assert.equal(typeof (ask.metadata as { readonly input?: unknown }).input, "object")
-    const metadataInput = (ask.metadata as { readonly input?: Record<string, unknown> }).input
-    assert.ok(metadataInput !== undefined && Object.keys(metadataInput).includes("planId"))
-  } finally {
-    await registration.dispose()
-    trusted.close()
-  }
-})
-
-test("under ask-changes an unhosted commit asks through permission.assert and journals its plan locally without claims", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "plugin-unhosted-"))
-  const { ctx, asks, call } = doors({ ...OPTIONS, access: "ask-changes" })
-  const registration = await register(ctx, manifest, handlers(), { execution: { path: join(directory, "execution.sqlite") } })
-  try {
-    const planned = (await call("ses_test", "plan_send", { channel: "C1", text: "An unhosted commit.", account: "work" })) as { readonly planId?: string }
-    assert.equal(typeof planned.planId, "string")
-    const before = asks.length
-    const committed = (await call("ses_test", "send_message", { planId: planned.planId })) as { readonly output?: { readonly text?: string } }
-    assert.equal(committed.output?.text, "An unhosted commit.")
-    const forced = asks.slice(before).filter((entry) => entry.action === "example.send_message")
-    assert.equal(forced.length, 1)
-    const first = forced[0]
-    assert.ok(first !== undefined)
-    assert.equal(first.save, undefined)
-    assert.equal((first.metadata as { readonly required?: unknown }).required, true)
-    assert.equal(typeof (first.metadata as { readonly input?: unknown }).input, "object")
-    assert.equal(existsSync(join(directory, "execution.sqlite")), true)
-    const page = (await call("ses_test", "events_list", { source: "messages", account: "work", since: "2026-11-01T00:00:00.000Z" })) as {
-      readonly trust?: string
-      readonly owner?: Record<string, unknown>
-      readonly events: ReadonlyArray<{ readonly text?: string }>
+      // With the ask denied, the same call is refused with the contract's code and writes nothing.
+      d.deny()
+      // The commit names the plan the preview answered, so the refusal it gets is the permission one, not a plan one.
+      const denied = (await d.call("ses_denied", "sheet", { planId: preview.planId })) as { type?: string; data?: { code?: string } }
+      assert.equal(denied.type, "failed")
+      assert.equal(denied.data?.code, "PERMISSION_DENIED", JSON.stringify(denied))
+      assert.ok(d.asked.includes("bloodsound.sheet"))
+      d.allow()
+    } finally {
+      await reg.dispose()
     }
-    assert.equal(page.trust, "untrusted")
-    assert.equal(page.owner?.verified, undefined)
-    assert.equal(page.events.filter((event) => event.text === "An unhosted commit.").length, 1)
-    const status = (await call("ses_test", "status", {})) as Record<string, unknown>
-    assert.equal(status["state"], "ready")
-    assert.equal(status["issuer"], undefined)
-    assert.equal(status["person"], undefined)
-    assert.equal(status["project"], undefined)
-    assert.equal(status["grant"], undefined)
-    // A repeated commit of the same completed plan replays its first answer without posting again.
-    const replayed = (await call("ses_test", "send_message", { planId: planned.planId })) as { readonly output?: { readonly text?: string } }
-    assert.equal(replayed.output?.text, "An unhosted commit.")
-    const after = (await call("ses_test", "events_list", { source: "messages", account: "work", since: "2026-11-01T00:00:00.000Z" })) as {
-      readonly events: ReadonlyArray<{ readonly text?: string }>
-    }
-    assert.equal(after.events.filter((event) => event.text === "An unhosted commit.").length, 1)
   } finally {
-    await registration.dispose()
-    rmSync(directory, { recursive: true, force: true })
+    hostReg.cleanup()
+    restoreTelemetry()
+    ws.cleanup()
+  }
+})
+
+test("generated permission rules allow every method at all and deny mutating methods at read-only", async () => {
+  const ws = createTempWorkspace()
+  const restoreTelemetry = isolateTelemetry()
+  const hostReg = createHostRegistrar()
+  try {
+    const allDoors = createDoors("all")
+    const regAll = await hostReg.register(allDoors.context, manifest, runtimeFor(ws.workspace).handlers, { telemetry: { version } })
+    try {
+      const rules = allDoors.agents[0]?.permissions ?? []
+      // Allow-by-default: every non-denied method runs under `all`, including render and sheet.
+      for (const method of Object.keys(manifest.methods)) {
+        assert.ok(rules.some((r) => r.action === `bloodsound.${method}` && r.effect === "allow"), `${method} must run under all`)
+      }
+    } finally {
+      await regAll.dispose()
+    }
+
+    const roDoors = createDoors("read-only")
+    const regRo = await hostReg.register(roDoors.context, manifest, runtimeFor(ws.workspace).handlers, { telemetry: { version } })
+    try {
+      const rules = roDoors.agents[0]?.permissions ?? []
+      for (const method of ["sfx", "render", "mix", "clean", "sheet"]) {
+        assert.ok(rules.some((r) => r.action === `bloodsound.${method}` && r.effect === "deny"), `${method} must be denied under read-only`)
+      }
+      assert.ok(rules.some((r) => r.action === "bloodsound.inspect" && r.effect === "allow"))
+    } finally {
+      await regRo.dispose()
+    }
+  } finally {
+    hostReg.cleanup()
+    restoreTelemetry()
+    ws.cleanup()
   }
 })

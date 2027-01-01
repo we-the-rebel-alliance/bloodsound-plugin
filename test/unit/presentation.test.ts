@@ -1,47 +1,15 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
-import { checkManifest } from "@we-the-rebel-alliance/plugin-contract/manifest"
-import { connectionExample } from "../../scripts/preview-connection.ts"
-import { createProvider } from "../../src/provider/client.ts"
 import { manifest, packageName } from "../../src/manifest.ts"
 
 const { plugin } = manifest
-const account = connectionExample("account")
-
-test("the neutral account screen follows the manifest and carries no grants or host settings", () => {
-  assert.deepEqual(account.capabilities, manifest)
-  assert.equal(account.stage, "review")
-  assert.equal(account.raw.schemaVersion, 1)
-  assert.deepEqual(account.raw.provider, { id: plugin.name, label: plugin.title })
-  assert.deepEqual(Object.keys(account.raw).sort(), ["artwork", "connection", "provider", "schemaVersion"])
-  assert.ok("connection" in account.raw)
-  const { connection } = account.raw
-  assert.deepEqual(Object.keys(connection).sort(), ["accountLabel", "instructions", "scopeDescriptions"])
-  assert.equal(connection.accountLabel, `${plugin.title} account`)
-  assert.ok(connection.instructions.trim())
-  assert.doesNotMatch(connection.instructions, /[<>]|https?:/i)
-})
-
-test("descriptions explain the scopes reported by the fake provider", () => {
-  assert.ok("connection" in account.raw)
-  const { scopeDescriptions } = account.raw.connection
-  const provider = createProvider({ plugin: plugin.name, package: packageName })
-  assert.deepEqual(Object.keys(scopeDescriptions).sort(), provider.probe("work").scopes)
-  for (const text of Object.values(scopeDescriptions)) {
-    assert.ok(text.trim())
-    assert.doesNotMatch(text, /[<>]|https?:/i)
-  }
-})
-
-test("a plugin with no accounts can show its identity without a sign-in prompt", () => {
-  const passive = connectionExample("passive")
-  assert.equal(checkManifest(passive.capabilities).ok, true)
-  assert.equal(passive.stage, "ready")
-  assert.equal("accounts" in passive.capabilities, false)
-  assert.equal("connection" in passive.raw, false)
-  assert.deepEqual(passive.raw.provider, account.raw.provider)
-  assert.deepEqual(passive.raw.artwork, account.raw.artwork)
+const raw = JSON.parse(readFileSync(new URL("../../presentation.v1.json", import.meta.url), "utf8"))
+test("the local plugin has no connection prompt or account requirement", () => {
+  assert.equal(raw.schemaVersion, 1)
+  assert.deepEqual(raw.provider, { id: plugin.name, label: plugin.title })
+  assert.equal("connection" in raw, false)
+  assert.equal("accounts" in manifest, false)
 })
 
 test("each artwork entry names the matching package export and actual image dimensions", () => {
@@ -63,5 +31,5 @@ test("each artwork entry names the matching package export and actual image dime
     assert.equal(filename, `icon-${size}.png`)
     return { ...asset, size }
   })
-  assert.deepEqual(account.raw.artwork, expected)
+  assert.deepEqual(raw.artwork, expected)
 })

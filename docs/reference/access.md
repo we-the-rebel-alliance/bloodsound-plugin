@@ -1,27 +1,10 @@
-# Access
+# Access and limits
 
-`access` is the plugin's ceiling. It has three levels, and the default is `all`.
+`all` follows host permissions without forcing an extra prompt. `ask-changes` requests approval for each save. `read-only` denies saves. Previews are reads and still use CPU and temporary disk. Explicit denials apply. Check `status.unguardedAgents` after changing rules.
 
-| Level | Runs a read | Runs a write |
-|---|---|---|
-| `all` | yes | yes |
-| `ask-changes` | yes | asks the person first |
-| `read-only` | yes | no |
-
-Under `all`, the default, every method that is not denied evaluates to `allow` and runs without a forced prompt. Under
-`ask-changes`, mutating methods force a fresh ask with `metadata.required: true` and no `save`; under `read-only`,
-mutating methods are denied. Every read runs at all three levels. A manifest `effect: "deny"` turns a method off at every
-level, and explicit OpenCode `ask` and `deny` rules always apply. Example has one write, `send_message`, and its action
-declares `effects: ["notify"]`. OpenCode 2.6.7 is the supported target; an untested release starts and reports untested status, and `allowUntestedHost` is ignored.
-
-## How the write asks
-
-A write is a planning read and a commit. `plan_send` previews `output`, `reaches`, `changes`, `cost` and `trust`.
-`send_message` receives that stored plan as `call.plan` and writes only what the preview showed. Under `ask-changes` the
-person confirms the plan with a fresh ask; under `all` the commit runs without a forced prompt unless an OpenCode rule
-asks; under `read-only` the call is refused.
-
-## Permissions
-
-The plugin declares no OpenCode scope of its own. The vendor's MCP OAuth scopes are the provider's, and `probe` reports
-the scopes the sign-in holds, so a person can tell a read-only sign-in from a wider one.
+- Use visible relative paths in existing workspace folders, without links, hidden segments or parent traversal. New files require hard-link support.
+- Inputs: mono or stereo, 16 or 24 bit integer PCM RIFF/WAVE, 44100 or 48000 Hz, 64 sample frames to 60 seconds. Use one format chunk and one audio chunk. Maximum 20 MiB per media file and 64 MiB total distinct input.
+- Effects: requested duration from 0.1 to 30 seconds. The actual length depends on the preset. Instrument parts: 100 to 30000 ms and up to 128 notes. Speech repair: 48 kHz and up to 30 seconds.
+- Mix: 4800 to 2880000 stereo frames, up to 24 clips at 48 kHz and at most four minutes of complete source durations counting repeated clips. Gains span -90 to +12 dB. Optional target from -36 to -12 LUFS.
+- WAV output: 24 bit PCM at 48 kHz, stereo except for mono speech repair. Inspection sheets are PNG.
+- Each native call has a two-minute default limit and a 2 MiB combined diagnostic and report budget. A single preview can use multiple calls. Use a smaller file if a limit is reached.

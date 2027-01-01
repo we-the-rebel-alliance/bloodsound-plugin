@@ -1,0 +1,157 @@
+/// Offline entry for the OpenCode plugin. The caller supplies only private file
+/// names and validated scalar arguments. No scripts, player, network or studio.
+namespace sounds_cli.bridge
+
+priv fn instruments() -> u8 needs { std.sys.Stdio } {
+    let rows = sounds.catalog_entries()
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for row in rows {
+        w.begin_object()
+        w.field_str("id", row.id)
+        w.field_str("family", row.family)
+        w.field_str("label", row.label)
+        w.field_u64("probeMidi", sounds.catalog_probe_midi(row.id).to_u64())
+        w.end_object()
+    }
+    w.end_array()
+    sounds.stage.io.println(w.finish())
+    0u8
+}
+
+priv fn number(s: str) -> Option<f32> needs { std.sys.Stdio } {
+    sounds_cli.lab_flags.parse_f32("bridge", "number", s)
+}
+
+priv fn integer(s: str) -> Option<u64> needs { std.sys.Stdio } {
+    sounds_cli.lab_flags.parse_u64("bridge", "integer", s)
+}
+
+/// Inspect the encoded file. A failed check is a valid measurement.
+priv fn inspect(av: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if av.len() != 6 { return 2u8 }
+    let buf = sounds.io.read_wav(av[1]) catch { _ => return 1u8 }
+    let .Some(target) = number(av[2]) else { return 2u8 }
+    let .Some(tol) = number(av[3]) else { return 2u8 }
+    let .Some(peak) = number(av[4]) else { return 2u8 }
+    if av[0] == "sheet" {
+        let cv = sounds.verify.inspect_wav(buf, "Blood Sound", "${buf.sample_rate} Hz / ${buf.frames()} frames")
+        if !sounds.stage.io.write_png_ok("out.png", cv) { return 1u8 }
+    }
+    if av[5] == "off" {
+        sounds.stage.io.println(sounds.verify.analyze_qa(buf, target, tol, peak).to_json())
+    } else {
+        let .Some(seam) = number(av[5]) else { return 2u8 }
+        let rep = sounds.verify.analyze_qa_loop(buf, target, tol, peak, seam)
+        let wraps = sounds.verify.stitched_wrap_clicks(buf)
+        if wraps > 0 {
+            rep.failed_checks.push(.WrapClicks(wraps))
+            rep.passed = false
+        }
+        sounds.stage.io.println(rep.to_json())
+    }
+    0u8
+}
+
+priv fn save(buf: sounds.AudioBuffer) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if sounds.stage.io.count_nans(buf) != 0 { return 1u8 }
+    // The integer WAV writer clamps before adding dither. Test the original
+    // sample values here so a clipped mix cannot hide behind quantisation.
+    for sample in buf.samples {
+        if sample.abs() >= 1.0 {
+            sounds.stage.io.println("{\"overload\":true}")
+            return 0u8
+        }
+    }
+    if !sounds.stage.io.write_wav_ok("out.wav", buf) { return 1u8 }
+    sounds.stage.io.println("{\"ok\":true}")
+    0u8
+}
+
+/// Render one explicitly supplied instrument part at studio rate. The output
+/// duration includes the caller's release tail, independent of the last note.
+priv fn render(av: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if av.len() < 9 || av.len() > 517 || (av.len() - 5) % 4 != 0 { return 2u8 }
+    let .Some(ms) = integer(av[2]) else { return 2u8 }
+    let .Some(seed) = integer(av[3]) else { return 2u8 }
+    if ms < 100 || ms > 30000 { return 2u8 }
+    let tl = sounds.Timeline.new()
+    let mut_index: u64 = 5
+    while mut_index < av.len() {
+        let i = mut_index
+        let .Some(at) = integer(av[i]) else { return 2u8 }
+        let .Some(dur) = integer(av[i+1]) else { return 2u8 }
+        let .Some(key) = integer(av[i+2]) else { return 2u8 }
+        let .Some(vel) = number(av[i+3]) else { return 2u8 }
+        if at >= ms || dur > ms-at || key > 127 { return 2u8 }
+        let start = at.to_f64() / 1000.0
+        tl.note(start, dur.to_f64() / 1000.0, key.to_u8(), vel)
+        if sounds.catalog_needs_pressure(av[1]) {
+            tl.touch(key.to_u8(), .Pressure, start, 0.015, vel)
+        }
+        mut_index += 4
+    }
+    let spec = sounds.CatalogRenderSpec { rate: sounds.SampleRate.studio(), dry: av[4] == "dry", seed }
+    let buf = sounds.catalog_render(av[1], tl, ms.to_f64() / 1000.0, spec) catch { _ => return 1u8 }
+    sounds.stage.io.master_buffer(mut buf, -18.0, -2.0, 10.0)
+    save(buf)
+}
+
+/// Offsets, lengths and fades are integer stereo frames at 48 kHz. A centre
+/// balance preserves the input; moving left attenuates only the right channel.
+priv fn mix(av: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if av.len() < 11 || av.len() > 195 || (av.len() - 3) % 8 != 0 { return 2u8 }
+    let .Some(total) = integer(av[1]) else { return 2u8 }
+    if total < 4800 || total > 2880000 { return 2u8 }
+    let buf = sounds.AudioBuffer.silent(sounds.SR, total)
+    let i: u64 = 3
+    while i < av.len() {
+        let clip = sounds.io.read_wav(av[i]) catch { _ => return 1u8 }
+        let .Some(at) = integer(av[i+1]) else { return 2u8 }
+        let .Some(start) = integer(av[i+2]) else { return 2u8 }
+        let .Some(n) = integer(av[i+3]) else { return 2u8 }
+        let .Some(db) = number(av[i+4]) else { return 2u8 }
+        let .Some(pan) = number(av[i+5]) else { return 2u8 }
+        let .Some(attack) = integer(av[i+6]) else { return 2u8 }
+        let .Some(release) = integer(av[i+7]) else { return 2u8 }
+        if clip.sample_rate != sounds.SR || at >= total || start >= clip.frames() { return 2u8 }
+        if n > total-at || n > clip.frames()-start { return 2u8 }
+        let gain = sounds.db_to_lin(db)
+        let l = gain * (if pan > 0.0 { 1.0-pan } else { 1.0 })
+        let r = gain * (if pan < 0.0 { 1.0+pan } else { 1.0 })
+        for j in 0..n {
+            let a = if j < attack { j.to_f32() / attack.to_f32() } else { 1.0 }
+            let tail = n-1-j
+            let b = if tail < release { tail.to_f32() / release.to_f32() } else { 1.0 }
+            let dst = (at+j)*2
+            let src = (start+j)*2
+            buf.samples[dst] += clip.samples[src]*l*a*b
+            buf.samples[dst+1] += clip.samples[src+1]*r*a*b
+        }
+        i += 8
+    }
+    if av[2] != "off" {
+        let .Some(target) = number(av[2]) else { return 2u8 }
+        sounds.stage.io.master_buffer(mut buf, target, -2.0, 0.0)
+    }
+    save(buf)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv } {
+        let args = std.os.args()
+        let av = args.view_of()
+        if av.is_empty() { return 2u8 }
+        let cmd = av[0]
+        if cmd == "version" {
+            sounds.stage.io.println("{\"engine\":\"0.2.0\",\"bridge\":1}")
+            0u8
+        } else if cmd == "instruments" { instruments() }
+        else if cmd == "sfx" { sounds_cli.lab_sfx.cmd_sfx(av) }
+        else if cmd == "clean" { sounds_cli.lab_voice.cmd_clean(av) }
+        else if cmd == "inspect" || cmd == "sheet" { inspect(av) }
+        else if cmd == "render" { render(av) }
+        else if cmd == "mix" { mix(av) }
+        else { 2u8 }
+    }
+}

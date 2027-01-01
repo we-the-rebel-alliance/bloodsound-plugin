@@ -32,22 +32,18 @@ jobs:
           package-manager-cache: false
       - name: Fetch the contract over HTTPS
         run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
-      - name: Bootstrap the verified contract input
-        env:
-          PLUGIN_CONTRACT_STAGED_LOCK: ${{ vars.PLUGIN_CONTRACT_STAGED_LOCK }}
-          PLUGIN_CONTRACT_STAGED_ASSETS: ${{ vars.PLUGIN_CONTRACT_STAGED_ASSETS }}
-        run: node scripts/bootstrap-ci.mjs
+      - run: npm ci --ignore-scripts
       - run: npm run lint
       - run: npm run typecheck
       - name: The committed bundle is the one the sources produce
         run: npm run bundle && git diff --exit-code dist/
       - run: npm test
+      - name: Compile the pinned sound engine and exercise the packed plugin
+        run: |
+          python3 scripts/install-linux.py "$RUNNER_TEMP/audio"
+          BLOODSOUND_HOME="$RUNNER_TEMP/audio" npm run test:native
       - run: npm run pack
-      - name: A generated cold copy resolves the contract and passes its gates
-        env:
-          PLUGIN_CONTRACT_STAGED_LOCK: ${{ vars.PLUGIN_CONTRACT_STAGED_LOCK }}
-          PLUGIN_CONTRACT_STAGED_ASSETS: ${{ vars.PLUGIN_CONTRACT_STAGED_ASSETS }}
-        run: node scripts/check-cold-copy.mjs
+      - run: npx --no-install plugin-kit check
       - run: npx --no-install plugin-kit docs --check
 
   install:
@@ -88,8 +84,8 @@ jobs:
           opencode plugin add "github:${REPO}#${HEAD_SHA}"
           package="$(node -p "require('./package.json').name")"
           case "$package" in
-            @we-the-rebel-alliance/plugin-template|@we-the-rebel-alliance/*-plugin) ;;
-            *) echo "package.json names $package, not @we-the-rebel-alliance/plugin-template or an @we-the-rebel-alliance/<name>-plugin" >&2; exit 1 ;;
+            @we-the-rebel-alliance/bloodsound-plugin) ;;
+            *) echo "Unexpected package name: $package" >&2; exit 1 ;;
           esac
           entry="$(find "$HOME/.cache/opencode/npm" -path "*/node_modules/$package/dist/index.js" -print -quit)"
           test -n "$entry" || { echo "the installed package $package carries no dist/index.js" >&2; exit 1; }
@@ -100,17 +96,17 @@ jobs:
           echo "the installed package $package carries $entry, its presentation and all icons"
 
   docs:
-    uses: we-the-rebel-alliance/.github/.github/workflows/reusable-docs.yml@master
+    uses: we-the-rebel-alliance/.github/.github/workflows/reusable-docs.yml@b05dc2ef3d171ecce412b4bae157f82f879744ac
     with:
       runner: boxd-public
 
   actionlint:
-    uses: we-the-rebel-alliance/.github/.github/workflows/reusable-actionlint.yml@master
+    uses: we-the-rebel-alliance/.github/.github/workflows/reusable-actionlint.yml@b05dc2ef3d171ecce412b4bae157f82f879744ac
     with:
       runner: boxd-public
 
   repo-check:
-    uses: we-the-rebel-alliance/.github/.github/workflows/reusable-repository-check.yml@master
+    uses: we-the-rebel-alliance/.github/.github/workflows/reusable-repository-check.yml@b05dc2ef3d171ecce412b4bae157f82f879744ac
     with:
       runner: boxd-public
       kind: plugin

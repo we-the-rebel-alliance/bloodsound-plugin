@@ -1,0 +1,5 @@
+Workspace {
+    toolchain: "0.0.29"
+    members: ["pkg/sounds", "pkg/sounds/io", "pkg/sounds/verify", "pkg/sounds/stage", "cli"]
+    default: ["cli"]
+}

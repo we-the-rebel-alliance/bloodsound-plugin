@@ -1,8 +1,8 @@
-site_name: plugin-template
-site_description: "A conforming OpenCode plugin skeleton: an MCP account mechanism, one events source and a fake provider"
-site_url: https://we-the-rebel-alliance.github.io/plugin-template/
-repo_url: https://github.com/we-the-rebel-alliance/plugin-template
-repo_name: plugin-template
+site_name: bloodsound-plugin
+site_description: "Design sound effects, mix WAV clips and check audio in OpenCode with Blood Sound."
+site_url: https://we-the-rebel-alliance.github.io/bloodsound-plugin/
+repo_url: https://github.com/we-the-rebel-alliance/bloodsound-plugin
+repo_name: bloodsound-plugin
 edit_uri: edit/master/docs/
 strict: true
 
@@ -85,7 +85,7 @@ markdown_extensions:
 extra:
   social:
     - icon: fontawesome/brands/github
-      link: https://github.com/we-the-rebel-alliance/plugin-template
+      link: https://github.com/we-the-rebel-alliance/bloodsound-plugin
   generator: false
 
 extra_css:
@@ -101,10 +101,8 @@ nav:
       - Installation: getting-started/installation.md
       - Quick start: getting-started/quick-start.md
   - Guides:
-      - Read messages: guides/read-messages.md
-      - Send a message: guides/send-a-message.md
-      - Connection screen and icons: guides/connection-presentation.md
-      - Replace the fake provider: guides/replace-the-provider.md
+      - Design a sound and mix it: guides/editing.md
+      - Repair and measure audio: guides/quality.md
   - Reference:
       - Contract: reference/contract.md
       - Capabilities: capabilities.md
@@ -112,6 +110,7 @@ nav:
       - Accounts: accounts.md
       - Automations: automations.md
       - Access: reference/access.md
+      - Native assets: reference/native-assets.md
       - Errors: reference/errors.md
       - Security: security.md
   - Development:

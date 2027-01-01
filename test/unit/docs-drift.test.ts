@@ -71,9 +71,9 @@ test("the deleted contract pin is absent, and any production pin is an exact ver
     assert.equal(contract, undefined, "the lockfile resolves plugin-contract without a package.json production pin")
     assert.ok(!lockText.includes("node_modules/@we-the-rebel-alliance/plugin-contract"), "the lockfile carries a contract resolution with no pin")
   } else {
-    const match = /^(?:git\+https:\/\/github\.com\/we-the-rebel-alliance\/plugin-contract\.git|github:we-the-rebel-alliance\/plugin-contract)#(?:v((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)|beta-v0\.0\.(0|[1-9][0-9]*))$/.exec(dev)
+    const match = /^git\+https:\/\/github\.com\/we-the-rebel-alliance\/plugin-contract\.git#v(\d+\.\d+\.\d+)$/.exec(dev)
     assert.ok(match !== null, `package.json pins plugin-contract ${dev}, not a supported version tag`)
-    const version = match[1] ?? `0.0.${match[2]}-beta`
+    const version = match[1]
     assert.equal(contract?.version, version, "the lockfile contract version does not match its tag")
     const commit = /#([0-9a-f]{40})$/.exec(String(contract?.resolved))?.[1]
     assert.ok(commit !== undefined, `the lockfile contract resolution ${String(contract?.resolved)} names no full commit`)
@@ -99,7 +99,7 @@ test("the release docs describe the v<version> tag flow and keep the pinned plug
   const page = read("docs/development/release.md")
   assert.match(page, /annotated `v<version>` tag on a green commit of `master`/)
   assert.doesNotMatch(page, /plugin-kit release/, "docs/development/release.md shows the retired plugin-kit release command")
-  assert.doesNotMatch(page, /github:we-the-rebel-alliance\/plugin-template#v/, "docs/development/release.md shows an old v* tag")
+  assert.doesNotMatch(page, /github:we-the-rebel-alliance\/bloodsound-plugin#v/, "docs/development/release.md shows an old v* tag")
   assert.match(page, /reusable-plugin-release\.yml@[0-9a-f]{40}/, "docs/development/release.md shows no pinned reusable-plugin-release.yml caller")
   assert.doesNotMatch(page, /reusable-release\.yml/, "docs/development/release.md names reusable-release.yml instead of reusable-plugin-release.yml")
   assert.doesNotMatch(page, /kind:\s*plugin/, "docs/development/release.md passes the unsupported kind input")
@@ -141,12 +141,10 @@ test("every suite under test/ is named on the testing page, and in AGENTS.md", (
   }
 })
 
-test("the events guide describes the page the handlers answer", () => {
-  const guide = read("docs/guides/read-messages.md")
-  // The contract answers a read failure as `failed` and a permanent refusal as `refused`; the fake provider never
-  // fails a read, so the field it fills is `refused`, and the guide may not call a refusal a failure.
-  assert.match(guide, /`refused`/, "docs/guides/read-messages.md does not name the page's refused list")
-  assert.doesNotMatch(guide, /refuses it into `failed`/, "docs/guides/read-messages.md puts a refusal in failed[]")
+test("the guide covers the complete action list and uses no unregistered methods", () => {
+  const methods = Object.keys(JSON.parse(read("package.json")).capabilities.methods).sort()
+  const used = [...read("skills/bloodsound/SKILL.md").matchAll(/tools\.bloodsound\.(\w+)/g)].map(x => x[1])
+  assert.deepEqual([...new Set(used)].sort(), methods)
 })
 
 test("the errors page says what the generated errors table says", () => {
@@ -160,6 +158,17 @@ test("the errors page says what the generated errors table says", () => {
     assert.equal(page.get(code), meaning, `docs/reference/errors.md's ${code} does not say what the contract's table says`)
   }
   assert.equal(page.size, table.size, "docs/reference/errors.md names a code the contract's table does not")
+})
+
+test("the release caller permits every nested job, including the optional Actions reader", () => {
+  const workflow = parse(read(".github/workflows/release.yml"))
+  assert.deepEqual(workflow.on, { push: { tags: ["v*"] } })
+  assert.deepEqual(workflow.permissions, { contents: "read" })
+  const release = workflow.jobs.release
+  assert.match(release.uses, /^we-the-rebel-alliance\/\.github\/\.github\/workflows\/reusable-plugin-release\.yml@[a-f0-9]{40}$/)
+  assert.ok(read("docs/development/release.md").includes(release.uses.split("/").at(-1)))
+  assert.deepEqual(release.permissions, { actions: "read", contents: "write" })
+  assert.deepEqual(release.with, { runner: "boxd-public" })
 })
 
 test("the Pages caller grants the shared checkout read access and only the publication rights it needs", () => {

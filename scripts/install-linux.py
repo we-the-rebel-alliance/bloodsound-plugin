@@ -76,6 +76,7 @@ def build(tmp, src, compiler):
 def install(dest):
     check(platform.system() == "Linux" and platform.machine() == "x86_64", "Requires Linux x64.")
     check(not dest.exists(), "Use a fresh destination.")
+    check(shutil.which("clang"), "Install Clang 16 or newer and the C development toolchain before building.")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="bloodsound-build-") as work:
         tmp = Path(work).resolve()

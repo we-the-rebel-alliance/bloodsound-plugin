@@ -38,13 +38,45 @@ jobs:
       - name: The committed bundle is the one the sources produce
         run: npm run bundle && git diff --exit-code dist/
       - run: npm test
+      - run: npm run pack
+      - run: npx --no-install plugin-kit check
+      - run: npx --no-install plugin-kit docs --check
+
+  native:
+    name: native
+    runs-on: boxd-public
+    timeout-minutes: 30
+    container:
+      image: ubuntu@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b # 24.04
+      options: --volume /etc/ssl/certs/ca-certificates.crt:/tmp/ci-host-ca.crt:ro
+    defaults:
+      run:
+        shell: bash
+    env:
+      NODE_EXTRA_CA_CERTS: /tmp/ci-host-ca.crt
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install the native toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential clang lld python3 xz-utils
+          cat /tmp/ci-host-ca.crt >> /etc/ssl/certs/ca-certificates.crt
+          clang --version
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install dependencies over HTTPS
+        run: |
+          git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
+          npm ci --ignore-scripts
       - name: Compile the pinned sound engine and exercise the packed plugin
         run: |
           python3 scripts/install-linux.py "$RUNNER_TEMP/audio"
           BLOODSOUND_HOME="$RUNNER_TEMP/audio" npm run test:native
-      - run: npm run pack
-      - run: npx --no-install plugin-kit check
-      - run: npx --no-install plugin-kit docs --check
 
   install:
     name: install
@@ -129,7 +161,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [check, install, docs, actionlint, repo-check, brand]
+    needs: [check, native, install, docs, actionlint, repo-check, brand]
     runs-on: boxd-public
     timeout-minutes: 5
     steps:

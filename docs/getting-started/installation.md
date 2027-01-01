@@ -1,6 +1,6 @@
 # Installation
 
-Use Linux x64 with glibc, Git with sparse checkout, curl, Python 3.12 or newer, a C development toolchain and a writable temporary directory. The reference build uses Ubuntu 24.04 with Clang 18. Allow 2 GiB free disk space for compilation. The installer uses three workers. No administrator access is needed.
+Use Linux x64 with glibc, Git with sparse checkout, curl, Python 3.12 or newer, Clang 16 or newer on `PATH`, C development headers and a writable temporary directory. The reference build uses Ubuntu 24.04 with `build-essential`, `clang` (18) and `lld`. Allow 2 GiB free disk space for compilation. The installer uses three workers. Once these prerequisites are present, run it without administrator privileges.
 
 Review the tagged source and installer. Run the following as the account that runs OpenCode:
 

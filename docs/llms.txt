@@ -1,0 +1,41 @@
+# bloodsound-plugin
+
+> Offline sound design, WAV repair and mix checks with Blood Sound 0.2.0 for OpenCode: render effects and instruments, place clips on exact sample frames, repair speech and measure WAV files locally.
+
+## Core repository files
+
+- [AGENTS.md](https://github.com/we-the-rebel-alliance/bloodsound-plugin/blob/master/AGENTS.md): repository rules, layout, suites and verification commands for agents.
+- [README.md](https://github.com/we-the-rebel-alliance/bloodsound-plugin/blob/master/README.md): contract summary, installation, capabilities, errors and documentation index.
+- [CONTRIBUTING.md](https://github.com/we-the-rebel-alliance/bloodsound-plugin/blob/master/CONTRIBUTING.md): prerequisites, change rules and pull request checks.
+- [LICENSE](https://github.com/we-the-rebel-alliance/bloodsound-plugin/blob/master/LICENSE): MIT licence text.
+- [NOTICE](https://github.com/we-the-rebel-alliance/bloodsound-plugin/blob/master/NOTICE): bundled packages and third-party notices.
+
+## Getting started
+
+- [Overview](./): what Blood Sound does, who it serves and where to start.
+- [Installation](getting-started/installation/): build the pinned offline Blood Sound engine from source on Linux x64, then add the plugin.
+- [Quick start](getting-started/quick-start/): find a switch effect, preview its levels, save a WAV and place it in a mix.
+
+## Guides
+
+- [Design a sound and mix it](guides/editing/): choose effects and instruments, place sample-accurate clips, apply fades and mastering targets and commit previews.
+- [Repair and measure audio](guides/quality/): inspect WAV levels, click and seam checks, compare before and after voice repairs and render PNG reports.
+
+## Reference
+
+- [Contract](reference/contract/): wire version 2, four reads, five preview and commit pairs, receipts and untrusted media reports.
+- [Capabilities](capabilities/): the fourteen methods generated from the manifest, including sources, actions and bus events.
+- [Configuration](configuration/): plugin entry, private runtime directory via BLOODSOUND_HOME, access levels and the untested host override.
+- [Accounts](accounts/): the local runtime needs no accounts or sign-in.
+- [Automations](automations/): no published event sources; preview and commit in a host integration.
+- [Access and limits](reference/access/): file limits, WAV checks, clip and event bounds, output constraints and access modes.
+- [Native assets](reference/native-assets/): pinned Blood Sound 0.2.0 source commit, Blood 0.0.29 compiler, file digest checks and build-only native assets.
+- [Errors](reference/errors/): error codes and first checks for invalid input, stale plans and an unavailable runtime.
+- [Security](security/): offline jobs, private copies, limited child environment, rechecks before publication and trust boundaries.
+
+## Development
+
+- [Architecture](architecture/): source layout, contract boundary, WAV and PNG validation, runner checks and process group cancellation.
+- [Testing](development/testing/): Node 24 checks, fixtures, host tests, native build and WAV checks.
+- [CI](development/ci/): check, native container build, install, docs, actionlint, repository standards, brand jobs and the aggregate ci gate.
+- [Release](development/release/): version bump, build, annotated tag, pinned reusable-plugin-release workflow and published assets.
